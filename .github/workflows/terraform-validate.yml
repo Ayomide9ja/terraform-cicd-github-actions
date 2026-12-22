@@ -1,0 +1,72 @@
+# Author: Ayomide Olaniran Timothy (@Ayomide9ja)
+# Reusable, credential-free Terraform checks: fmt, validate, tflint,
+# Checkov. Safe to run on fork and Dependabot pull requests because it
+# never touches AWS (init runs with -backend=false).
+name: Terraform validate (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory containing the Terraform configuration
+        type: string
+        default: "."
+      terraform-version:
+        description: Terraform version to install
+        type: string
+        default: "1.9.8"
+      tflint-version:
+        description: tflint version to install
+        type: string
+        default: "v0.54.0"
+      run-checkov:
+        description: Run the Checkov security scan
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: fmt / validate / tflint / checkov
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: Format check
+        run: terraform fmt -check -recursive
+
+      - name: Init (no backend) and validate
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: ${{ inputs.tflint-version }}
+
+      - name: tflint
+        run: |
+          if [ -f "${GITHUB_WORKSPACE}/.tflint.hcl" ]; then
+            tflint --recursive --config="${GITHUB_WORKSPACE}/.tflint.hcl"
+          else
+            tflint --recursive
+          fi
+
+      - name: Checkov security scan
+        if: inputs.run-checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: ${{ inputs.working-directory }}
+          config_file: .checkov.yml
+          framework: terraform
+          quiet: true
