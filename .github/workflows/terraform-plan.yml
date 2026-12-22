@@ -1,0 +1,123 @@
+# Author: Ayomide Olaniran Timothy (@Ayomide9ja)
+# Reusable Terraform plan: assumes a read-only AWS role via GitHub OIDC
+# (no static keys), posts a Markdown plan summary on the pull request
+# and uploads the plan file as an artifact for inspection.
+name: Terraform plan (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory containing the Terraform configuration
+        type: string
+        default: "."
+      terraform-version:
+        description: Terraform version to install
+        type: string
+        default: "1.9.8"
+      aws-region:
+        description: AWS region of the stack and state backend
+        type: string
+        required: true
+      role-arn:
+        description: ARN of the read-only plan role to assume via OIDC
+        type: string
+        required: true
+      state-bucket:
+        description: S3 bucket holding Terraform state
+        type: string
+        required: true
+      state-key:
+        description: State key for this stack
+        type: string
+        required: true
+      lock-table:
+        description: DynamoDB lock table (empty for S3 native locking)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Terraform plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # required to mint the OIDC token for AWS
+      pull-requests: write # required to comment the plan summary
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: Assume plan role via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: github-actions-terraform-plan
+
+      - name: Terraform init
+        env:
+          STATE_BUCKET: ${{ inputs.state-bucket }}
+          STATE_KEY: ${{ inputs.state-key }}
+          LOCK_TABLE: ${{ inputs.lock-table }}
+          AWS_REGION: ${{ inputs.aws-region }}
+        run: |
+          args=(
+            -backend-config="bucket=${STATE_BUCKET}"
+            -backend-config="key=${STATE_KEY}"
+            -backend-config="region=${AWS_REGION}"
+            -backend-config="encrypt=true"
+          )
+          if [ -n "${LOCK_TABLE}" ]; then
+            args+=(-backend-config="dynamodb_table=${LOCK_TABLE}")
+          fi
+          terraform init -input=false "${args[@]}"
+
+      - name: Terraform plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -input=false -lock-timeout=5m \
+            -detailed-exitcode -out=tfplan
+          code=$?
+          set -e
+          # 0 = no changes, 1 = error, 2 = changes present.
+          if [ "${code}" -eq 1 ]; then
+            echo "terraform plan failed" >&2
+            exit 1
+          fi
+          echo "exitcode=${code}" >> "${GITHUB_OUTPUT}"
+
+      - name: Render plan summary
+        run: |
+          terraform show -json tfplan > plan.json
+          python3 "${GITHUB_WORKSPACE}/scripts/plan_summary.py" plan.json \
+            > plan-summary.md
+          cat plan-summary.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Comment plan summary on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr comment "${PR_NUMBER}" --body-file plan-summary.md
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ github.run_id }}
+          path: |
+            ${{ inputs.working-directory }}/tfplan
+            ${{ inputs.working-directory }}/plan.json
+            ${{ inputs.working-directory }}/plan-summary.md
+          retention-days: 7
