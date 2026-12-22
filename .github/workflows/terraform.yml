@@ -1,0 +1,80 @@
+# Author: Ayomide Olaniran Timothy (@Ayomide9ja)
+# Caller workflow for this repository's demo stack. Validation and the
+# Python tests always run; plan/apply switch on once the OIDC role-ARN
+# repository variables are configured (see docs/oidc-setup.md), so the
+# pipeline is green before AWS is wired up and fully live afterwards.
+name: Terraform CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-demo-stack:
+    name: Validate demo stack
+    uses: ./.github/workflows/terraform-validate.yml
+    with:
+      working-directory: examples/demo-stack
+
+  validate-oidc-bootstrap:
+    name: Validate OIDC bootstrap
+    uses: ./.github/workflows/terraform-validate.yml
+    with:
+      working-directory: terraform/oidc
+      run-checkov: false
+
+  python-tests:
+    name: Plan summary tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run pytest
+        run: python -m pytest tests -q
+
+  plan:
+    name: Plan demo stack
+    if: >-
+      github.event_name == 'pull_request' &&
+      vars.AWS_PLAN_ROLE_ARN != ''
+    needs: [validate-demo-stack]
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/terraform-plan.yml
+    with:
+      working-directory: examples/demo-stack
+      aws-region: ${{ vars.AWS_REGION }}
+      role-arn: ${{ vars.AWS_PLAN_ROLE_ARN }}
+      state-bucket: ${{ vars.TF_STATE_BUCKET }}
+      state-key: ${{ vars.TF_STATE_KEY }}
+      lock-table: ${{ vars.TF_LOCK_TABLE }}
+
+  apply:
+    name: Apply demo stack
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      vars.AWS_APPLY_ROLE_ARN != ''
+    needs: [validate-demo-stack]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/terraform-apply.yml
+    with:
+      working-directory: examples/demo-stack
+      aws-region: ${{ vars.AWS_REGION }}
+      role-arn: ${{ vars.AWS_APPLY_ROLE_ARN }}
+      state-bucket: ${{ vars.TF_STATE_BUCKET }}
+      state-key: ${{ vars.TF_STATE_KEY }}
+      lock-table: ${{ vars.TF_LOCK_TABLE }}
+      environment: production
