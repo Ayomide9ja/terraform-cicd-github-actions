@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars and fill in. Never commit real account values
+# if your repository is public — role ARNs themselves are not secrets,
+# but there is no reason to publish your account layout.
+github_repository = "your-org/your-repo"
+state_bucket      = "your-tfstate-bucket"
+lock_table        = "your-tfstate-lock-table"
+apply_environment = "production"
+
+# Scope the apply role to what your stack actually manages, e.g.:
+# apply_policy_arns = [
+#   "arn:aws:iam::aws:policy/AmazonVPCFullAccess",
+#   "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+# ]
+apply_policy_arns = []

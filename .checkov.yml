@@ -1,0 +1,12 @@
+# Author: Ayomide Olaniran Timothy (@Ayomide9ja)
+# Checkov scans the demo stack and the OIDC bootstrap. Skips are listed
+# explicitly with reasons rather than silently weakening the scan.
+framework:
+  - terraform
+skip-check:
+  # Demo stack bucket is a CI fixture, not a data store: no replication,
+  # access logging or event notifications needed to prove the pipeline.
+  - CKV_AWS_144 # S3 cross-region replication
+  - CKV_AWS_18  # S3 access logging
+  - CKV2_AWS_62 # S3 event notifications
+soft-fail: false
